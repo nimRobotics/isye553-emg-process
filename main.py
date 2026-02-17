@@ -8,7 +8,7 @@ Processes Noraxon .mat EMG files through a standard pipeline:
   2. Discover all available channels/muscles automatically
   3. User selects one muscle to process
   4. Preprocess: Bandpass (20-450 Hz) → Notch (60 Hz) → Full-wave Rectification
-  5. MVC normalization (max of 3 trials)
+  5. MVC normalization (max of available trials)
   6. Compute baseline RMS & Median Power Frequency (MPF)
   7. Compute endurance task RMS & MPF in 10-second windows
   8. Generate step-by-step visualizations
@@ -116,15 +116,15 @@ def compute_median_power_frequency(signal_segment, fs=EMG_FS):
 
 def compute_mvc(emg_rectified, mvc_times, fs=EMG_FS):
     """
-    Compute Maximum Voluntary Contraction from 3 MVC trials.
+    Compute Maximum Voluntary Contraction from available MVC trials (1-3).
 
     For each trial, the peak value is computed as the mean of a ±250ms
     window around the maximum. The final MVC is the maximum across all
-    three trials.
+    provided trials.
 
     Parameters:
         emg_rectified : np.ndarray – preprocessed EMG signal
-        mvc_times : list of tuples – [(start1, end1), (start2, end2), (start3, end3)]
+        mvc_times : list of tuples – [(start1, end1), ...] (1 to 3 trials)
         fs : int – sampling frequency
 
     Returns:
@@ -154,7 +154,8 @@ def compute_mvc(emg_rectified, mvc_times, fs=EMG_FS):
         print(f"  MVC trial {i}: peak = {peak_avg:.2f} µV")
 
     mvc_value = np.nanmax(trial_peaks)
-    print(f"  ✓ MVC reference (max of 3 trials) = {mvc_value:.2f} µV")
+    n_valid = sum(1 for p in trial_peaks if not np.isnan(p))
+    print(f"  ✓ MVC reference (max of {n_valid} trial(s)) = {mvc_value:.2f} µV")
     return mvc_value, trial_peaks
 
 
@@ -319,17 +320,21 @@ def plot_raw_vs_processed(raw, processed, normalized, time_vec, muscle_name,
 
 
 def plot_mvc_trials(raw_rectified, mvc_times, mvc_value, muscle_name, output_dir):
-    """Plot the 3 MVC trials with peak markers."""
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4), sharey=True)
+    """Plot the available MVC trials (1-3) with peak markers."""
+    n_trials = len(mvc_times)
+    fig, axes = plt.subplots(1, max(n_trials, 1), figsize=(5 * max(n_trials, 1), 4), sharey=True)
+    if n_trials == 1:
+        axes = [axes]  # Ensure axes is always a list
     fig.suptitle(f"{muscle_name}: MVC Trials\n"
-                 f"MVC Reference = {mvc_value:.2f} µV", fontsize=13, fontweight="bold")
+                 f"MVC Reference = {mvc_value:.2f} µV ({n_trials} trial(s))",
+                 fontsize=13, fontweight="bold")
 
     colors = ["#e74c3c", "#3498db", "#2ecc71"]
     for i, (t_start, t_end) in enumerate(mvc_times):
         segment = extract_segment(raw_rectified, t_start, t_end)
         t = np.arange(len(segment)) / EMG_FS + t_start
 
-        axes[i].plot(t, segment, color=colors[i], linewidth=0.5)
+        axes[i].plot(t, segment, color=colors[i % len(colors)], linewidth=0.5)
         axes[i].axhline(y=mvc_value, color="black", linestyle="--", alpha=0.6, label="MVC ref")
         axes[i].set_title(f"MVC Trial {i + 1}")
         axes[i].set_xlabel("Time (s)")
@@ -426,11 +431,27 @@ def get_user_inputs():
 
     # ── MVC trials ──
     print("\n── MVC Trial Timestamps (seconds from recording start) ──")
+    print("  (Leave both start and end blank to skip a trial)")
     mvc_times = []
     for i in range(1, 4):
-        start = float(input(f"  MVC{i} start (s): "))
-        end = float(input(f"  MVC{i} end   (s): "))
-        mvc_times.append((start, end))
+        start_str = input(f"  MVC{i} start (s): ").strip()
+        end_str = input(f"  MVC{i} end   (s): ").strip()
+        if start_str == "" and end_str == "":
+            print(f"  ⏭ MVC trial {i} skipped")
+            continue
+        if start_str == "" or end_str == "":
+            print(f"  ⚠ MVC trial {i}: both start and end are required — skipping")
+            continue
+        try:
+            mvc_times.append((float(start_str), float(end_str)))
+        except ValueError:
+            print(f"  ⚠ MVC trial {i}: invalid number — skipping")
+            continue
+
+    if not mvc_times:
+        print("  ❌ At least one MVC trial is required. Exiting.")
+        exit(1)
+    print(f"  ✓ {len(mvc_times)} MVC trial(s) provided")
 
     # ── Baseline ──
     print("\n── Rest Baseline ──")
@@ -519,7 +540,7 @@ def run_pipeline(params):
         plot_psd_comparison(seg_raw, seg_proc, muscle_name, output_dir)
 
     # ── STEP 2: MVC ──
-    print("  ▸ Computing MVC from 3 trials...")
+    print(f"  ▸ Computing MVC from {len(mvc_times)} trial(s)...")
     mvc_value, trial_peaks = compute_mvc(processed, mvc_times, fs)
     plot_mvc_trials(processed, mvc_times, mvc_value, muscle_name, output_dir)
 
@@ -661,6 +682,7 @@ def run_pipeline(params):
     print(f"{'='*55}")
     print(f"  Muscle:            {muscle_name}")
     print(f"  MVC reference:     {mvc_value:.2f} µV")
+    print(f"  MVC trials used:   {len(mvc_times)}")
     print(f"  Baseline RMS:      {baseline_rms:.2f} %MVC")
     print(f"  Baseline MPF:      {baseline_mpf:.1f} Hz")
     print(f"  Endurance windows: {window_num}")
